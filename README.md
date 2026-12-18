@@ -1,4 +1,4 @@
-# AVYAKTA (अव्यक्त) — Sensor Intelligence Platform & Road Anomaly Detection
+# AVYAKTA  — Sensor Intelligence Platform & Road Anomaly Detection
 
 Avyakta is a native Android application engineered for motion sensing, high-resolution smartphone telemetry recording, manual observation logging, and on-device unsupervised machine learning clustering and anomaly detection.
 
