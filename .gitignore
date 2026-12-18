@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+**/build/
+
+# Android Studio
+.idea/
+*.iml
+local.properties
+
+# Native build
+.externalNativeBuild/
+.cxx/
+
+# Generated files
+*.apk
+*.aab
+
+# Secrets and signing credentials
+.env
+.env.*
+*.jks
+*.keystore
+
+# Logs
+*.log
+
+# Operating system
+.DS_Store
+Thumbs.db
