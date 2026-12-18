@@ -14,6 +14,7 @@ data class AnomalyEvent(
     val sampleCount: Int = 0,
     val iforestScore: Double = 0.0,
     val lofScore: Double = 0.0,
+    val consensusScore: Double = 0.0,
     val isAnomaly: Boolean = false,
     val severity: String = "LOW", // LOW, MEDIUM, HIGH, CRITICAL
     val heuristicType: String = "Unusual Vibration", // Heuristic interpretation only

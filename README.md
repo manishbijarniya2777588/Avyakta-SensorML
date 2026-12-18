@@ -1,80 +1,43 @@
-# AVYAKTA  — Sensor Intelligence Platform & Road Anomaly Detection
+# AVYAKTA (अव्यक्त) — Offline Edge-AI Road Anomaly Detection Platform
 
-Avyakta is a native Android application engineered for motion sensing, high-resolution smartphone telemetry recording, manual observation logging, and on-device unsupervised machine learning clustering and anomaly detection.
-
----
-
-## 🏛️ Architecture & Engineering Design
-
-The project is built on modern Android enterprise architecture adhering to Google's recommended architecture principles:
-
-- **UI Layer**: Declarative Jetpack Compose + Material 3 Dark Palette with dynamic visual states, high-contrast typography, and Canvas-driven custom telemetry visualizations.
-- **State Management & ViewModel**: MVVM with unidirectional data flow (UDF) via Kotlin Coroutines `StateFlow` and reactive UI bindings.
-- **Hardware Telemetry Pipeline**:
-  - `SensorRecordingService`: Android Foreground Service operating with `WAKE_LOCK` and persistent notification channel to record continuously in the background without lifecycle interruptions.
-  - Multi-sensor collection: 3-Axis Accelerometer ($a_x, a_y, a_z$), 3-Axis Gyroscope ($g_x, g_y, g_z$), combined vector magnitude ($|a| = \sqrt{a_x^2 + a_y^2 + a_z^2}$), and GPS (Latitude, Longitude, Altitude, Speed in m/s).
-  - Dynamically configurable sampling rates (5 Hz, 10 Hz, 20 Hz, 50 Hz) based on Android hardware availability.
-- **Persistence Layer**:
-  - Room Object-Relational Mapping (SQLite) storing `SensorReading` observations and `ClusterResult` records.
-  - Indexed sessions supporting independent manual inputs (`source = manual`), streaming hardware sensor observations (`source = sensor`), and batch file imports (`source = import`).
-- **Unsupervised ML Engine**:
-  - `KMeansEngine`: Pure on-device Lloyd's algorithm with K-Means++ probabilistic centroid initialization, multi-restart optimization ($N_{init} = 5$), Z-score feature standardization, silhouette scoring for cluster cohesion/separation assessment, and elbow method for automatic optimal $k$ discovery.
-- **Dynamic Dataset Ingestion**:
-  - `CsvImporter`: Resilient streaming parser with header normalization, supporting standard road surface and accelerometer datasets including GPS coordinates, velocity, and variable column naming schemes.
+**Avyakta** (`com.avyakta.sensorml`) is a native offline-first Android application and reproducible edge-AI research framework for road-surface anomaly detection using smartphone motion & location sensors.
 
 ---
 
-## 📱 Application Screens & Navigation
+## Key Capabilities & Architecture
 
-1. **Dashboard (`Home`)**:
-   - Live telemetry status indicator and pulse recording badge.
-   - Global metrics counters: Total observations, active recording sessions, and cluster runs.
-   - Data source distribution stacked bar (Hardware Sensors vs. Manual vs. Imported data).
-   - Real-time session activity visualizer (Canvas-based bar chart).
-   - Quick Action triggers.
-2. **Recording (`Record`)**:
-   - Animated pulse recording button with haptic-ready states.
-   - Real-time gauge for accelerometer magnitude with dynamic color coding (safe / moderate / peak).
-   - Real-time sensor chip telemetry for Accelerometer, Gyroscope, and GPS.
-   - Runtime location permission verification with non-blocking user guidance.
-3. **Manual Entry (`Manual`)**:
-   - Comprehensive form for manual entry: $A_x, A_y, A_z$, $G_x, G_y, G_z$, Latitude, Longitude, Speed, Altitude, and Label.
-   - Quick one-tap presets: *At Rest*, *Walking*, *Running*, *Vehicle*.
-   - Input validation and history of recent manual inputs.
-4. **Data Management (`Data`)**:
-   - Dual-tab view: Sessions and Individual Observations.
-   - Detailed session inspection with count, timestamp, and delete confirmation dialogs.
-   - High-performance scrolling list with source and cluster badges.
-5. **Machine Learning & Analytics (`ML`)**:
-   - Interactive cluster slider ($k = 2 \dots 8$) and cluster color indicators.
-   - Auto $k$ detection via elbow analysis.
-   - Detailed metrics: Inertia (WCSS), Silhouette Score with linguistic quality rating (*Poor*, *Fair*, *Good*, *Excellent*), cluster population progress bars, and denormalized centroid coordinate breakdowns.
-6. **Import & Export (`Import`)**:
-   - System file picker integration for CSV files.
-   - Ingestion status report with error logging and success counts.
-   - Supported schema reference documentation.
-   - Safe database management utilities.
+1. **Dual Data Acquisition Architecture**
+   - **Mode A — Quick Field Observation & Universal Import** ([ManualEntryScreen.kt](app/src/main/java/com/avyakta/sensorml/ui/screens/ManualEntryScreen.kt), [ImportScreen.kt](app/src/main/java/com/avyakta/sensorml/ui/screens/ImportScreen.kt)):
+     - 3-tap field condition reports (`source = "manual"`, strictly excluded from time-window ML training).
+     - Universal dynamic ingestion ([UniversalDatasetImporter.kt](app/src/main/java/com/avyakta/sensorml/ml/UniversalDatasetImporter.kt)) supporting `CSV`, `TXT` (comma/tab/semicolon/whitespace + headerless Mendeley `m/s² -> g` traces), `JSON`/`JSONL`, and nested `ZIP` archives (Zip Slip protected, 64 MB cap) with schema discovery, manual column mapping, original file preservation (`filesDir/imports/`), and `1x–25x` live stream replay.
+   - **Mode B — Foreground Smartphone Sensor Recording** ([SensorRecordingService.kt](app/src/main/java/com/avyakta/sensorml/sensor/SensorRecordingService.kt), [RecordScreen.kt](app/src/main/java/com/avyakta/sensorml/ui/screens/RecordScreen.kt)):
+     - Dynamic runtime hardware detection for `Accelerometer`, `Linear Acceleration`, `Gyroscope`, `Magnetometer`, `Rotation Vector`, and `GPS`/`Fused`/`Network` location.
+     - Foreground service with `PARTIAL_WAKE_LOCK`, persistent notification, `START` / `PAUSE` / `RESUME` / `STOP` controls, dual timestamps (wall-clock ms + monotonic `elapsedRealtimeNanos`), measured `achievedRateHz`, raw stream logging (`filesDir/sessions/<id>.csv`), and batched Room SQLite persistence (`avyakta_db` v3).
+
+2. **On-Device Unsupervised ML & Consensus Pipeline**
+   - **Versioned Feature Extraction** ([FeatureExtractor.kt](app/src/main/java/com/avyakta/sensorml/ml/FeatureExtractor.kt)):
+     - Consistent zero-mean centering on both raw `ACC` and `LACC`, 2.0-second windows (`40` samples @ 20 Hz, 50% overlap):
+     - `v1_10d` (default): `RMS`, `Std Dev`, `Variance`, `Peak Accel`, `Peak-to-Peak`, `Signal Energy`, `Skewness`, `Excess Kurtosis`, `Gyro RMS`, `Mean Speed`.
+     - `v3_orient_14d`: adds 3D gravity-axis orientation projections (`Vert RMS`, `Horiz RMS`, `Vert Peak`, `Gyro Peak`).
+   - **Primary & Density Models** ([IsolationForest.kt](app/src/main/java/com/avyakta/sensorml/ml/IsolationForest.kt), [LocalOutlierFactor.kt](app/src/main/java/com/avyakta/sensorml/ml/LocalOutlierFactor.kt), [RoadAnomalyPipeline.kt](app/src/main/java/com/avyakta/sensorml/ml/RoadAnomalyPipeline.kt)):
+     - Pure-Kotlin **Isolation Forest** (`T = 300`, `psi = 256`, schema-versioned JSON serialization).
+     - **Bounded-Memory LOF** (`k = 30`, bounded reference buffer `B = 2000`, $O(B)$ memory).
+     - **Empirical Quantile Calibration + Weighted Consensus** (`0.80 * cal(IF) + 0.20 * cal(LOF)` + physical one-sided energy gate), plus **Prefix-Frozen Contamination-Resistant Session Adaptation** (trims top 10% adaptation bursts) and **K-Means++** behavioral clustering ([KMeansEngine.kt](app/src/main/java/com/avyakta/sensorml/ml/KMeansEngine.kt)).
+   - **Separated Road Quality & Reproducibility Export** ([RoadRatingEngine.kt](app/src/main/java/com/avyakta/sensorml/ml/RoadRatingEngine.kt), [SessionExporter.kt](app/src/main/java/com/avyakta/sensorml/ml/SessionExporter.kt)):
+     - Distinguishes statistical anomaly scores from experimental `0–100` Road Quality estimates (explicitly disclaimed as non-IRI calibrated) and exports full JSON experiment logs, CSVs, and ZIP bundles via `FileProvider`.
+
+3. **Python Reproducible Research Suite (`research/`)**
+   - [dataset_builder.py](research/dataset_builder.py): Audits all `2,638` Mendeley files, removes 21 duplicate MD5 pairs & corrupted scale traces, standardizes heterogeneous sampling rates (`5–119 Hz` -> `20 Hz`), and creates strict trip-level `train` / `val` / `test` / `test_highrate` partitions.
+   - [run_experiments.py](research/run_experiments.py) & [generate_plots.py](research/generate_plots.py): Multi-seed ablations (`5` random seeds), trip-level cluster bootstrap CIs, and publication-quality curves in `research/outputs/plots/`.
 
 ---
 
-## 🛠️ Building & Compiling
+## Building & Installing
 
-### Requirements
-- **JDK**: OpenJDK 17 or 21
-- **Android SDK**: Compile SDK 36, Min SDK 26, Target SDK 36
-- **Gradle**: 9.1.0 or Gradle Wrapper
-
-### Command Line Build
-To compile the APK from terminal:
 ```bash
-./gradlew assembleDebug
-```
-Or on Windows:
-```cmd
-gradlew.bat assembleDebug
-```
+# Build & run Kotlin unit tests
+./gradlew testDebugUnitTest assembleDebug
 
-The generated APK will be output to:
-```
-app/build/outputs/apk/debug/app-debug.apk
+# Windows PowerShell ADB install
+C:\Users\manis\AppData\Local\Android\Sdk\platform-tools\adb.exe install -r app\build\outputs\apk\debug\app-debug.apk
 ```

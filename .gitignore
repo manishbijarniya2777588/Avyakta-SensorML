@@ -1,29 +1,26 @@
-# Gradle
+﻿# Android build files
 .gradle/
-**/build/
-
-# Android Studio
-.idea/
-*.iml
+.kotlin/
+build/
+app/build/
 local.properties
 
-# Native build
-.externalNativeBuild/
-.cxx/
+# IDE
+.idea/
+*.iml
 
-# Generated files
-*.apk
-*.aab
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
 
-# Secrets and signing credentials
+# Secrets
 .env
 .env.*
-*.jks
-*.keystore
+!.env.example
 
-# Logs
+# Temporary files
 *.log
-
-# Operating system
 .DS_Store
 Thumbs.db

@@ -13,11 +13,16 @@ import com.avyakta.sensorml.data.model.RecordingSession
 import com.avyakta.sensorml.data.model.SensorReading
 import com.avyakta.sensorml.data.model.TrainedModelMetadata
 import com.avyakta.sensorml.data.repository.SensorRepository
+import com.avyakta.sensorml.ml.ConsensusMode
 import com.avyakta.sensorml.ml.DiscoveredSchema
 import com.avyakta.sensorml.ml.FeatureExtractor
+import com.avyakta.sensorml.ml.FeatureSchema
 import com.avyakta.sensorml.ml.IsolationForest
 import com.avyakta.sensorml.ml.KMeansEngine
+import com.avyakta.sensorml.ml.ModelBenchmarkRating
 import com.avyakta.sensorml.ml.RoadAnomalyPipeline
+import com.avyakta.sensorml.ml.RoadQualityRating
+import com.avyakta.sensorml.ml.RoadRatingEngine
 import com.avyakta.sensorml.ml.SessionExporter
 import com.avyakta.sensorml.ml.UniversalDatasetImporter
 import com.avyakta.sensorml.ml.WindowFeatures
@@ -65,12 +70,18 @@ data class SensorUiState(
     val anomalyEvents: List<AnomalyEvent> = emptyList(),
     val flaggedAnomalies: List<AnomalyEvent> = emptyList(),
     val trainedModels: List<TrainedModelMetadata> = emptyList(),
-    val nTrees: Int = 100,
-    val windowSizeSamples: Int = 20,
-    val anomalyThreshold: Double = 0.60,
+    val nTrees: Int = 300,
+    val windowSizeSamples: Int = 40,
+    val anomalyThreshold: Double = 0.72,
+    val selectedFeatureSchema: FeatureSchema = FeatureSchema.V1_10D,
+    val selectedConsensusMode: ConsensusMode = ConsensusMode.CALIBRATED_WEIGHTED,
+    val usePrefixSessionAdaptation: Boolean = false,
+    val lastMlLatencyMs: Long = 0L,
     val isRunningML: Boolean = false,
     val mlProgress: Float = 0f,
     val mlStatus: String = "",
+    val roadQualityRating: RoadQualityRating? = null,
+    val benchmarkRating: ModelBenchmarkRating? = null,
     // Live Real-Time ML Inference (active during recording & real-time dataset upload)
     val liveAnomalyScore: Double = 0.0,
     val liveSurfaceStatus: String = "Waiting for window...",
@@ -142,7 +153,7 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
     private var activeModelId: String = "live_bootstrap"
     private var streamJob: Job? = null
     private var lastLiveEvaluatedCount = 0
-    private val liveWindowBuffer = ArrayDeque<SensorReading>(60)
+    private val liveWindowBuffer = ArrayDeque<SensorReading>(128)
 
     private val livePollingFlow = flow {
         while (true) {
@@ -184,25 +195,30 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             repository.allAnomalyEvents.collect { events ->
+                val rating = if (events.isNotEmpty()) RoadRatingEngine.computeRoadQuality(events) else null
                 _uiState.update {
                     it.copy(
                         anomalyEvents = events,
-                        flaggedAnomalies = events.filter { e -> e.isAnomaly }
+                        flaggedAnomalies = events.filter { e -> e.isAnomaly },
+                        roadQualityRating = rating
                     )
                 }
             }
         }
         viewModelScope.launch {
             repository.trainedModels.collect { models ->
-                _uiState.update { it.copy(trainedModels = models) }
-                // Load latest saved Isolation Forest model into memory for real-time inference
-                val latest = models.firstOrNull()
-                if (latest != null && activeForest == null && File(latest.modelFilePath).exists()) {
-                    withContext(Dispatchers.IO) {
-                        try {
-                            activeForest = IsolationForest.fromJson(File(latest.modelFilePath).readText())
-                            activeModelId = latest.modelId
-                        } catch (_: Exception) {}
+                if (models.isEmpty() || (models.size == 1 && (models[0].modelId == "mendeley_bus_v1" || models[0].modelId == "mendeley_bus_full486mb_v2"))) {
+                    seedPretrainedMendeleyModel()
+                } else {
+                    _uiState.update { it.copy(trainedModels = models) }
+                    val latest = models.firstOrNull()
+                    if (latest != null && activeForest == null && File(latest.modelFilePath).exists()) {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                activeForest = IsolationForest.fromJson(File(latest.modelFilePath).readText())
+                                activeModelId = latest.modelId
+                            } catch (_: Exception) {}
+                        }
                     }
                 }
             }
@@ -221,12 +237,12 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                     val liveSample = SensorReading(
                         timestamp = System.currentTimeMillis(),
                         sessionId = SensorRecordingService.currentSessionId,
-                        ax = (ax / 9.81f).toDouble(),
-                        ay = (ay / 9.81f).toDouble(),
-                        az = (az / 9.81f).toDouble(),
-                        lax = (SensorRecordingService.latestLax / 9.81f).toDouble(),
-                        lay = (SensorRecordingService.latestLay / 9.81f).toDouble(),
-                        laz = (SensorRecordingService.latestLaz / 9.81f).toDouble(),
+                        ax = (ax / 9.80665f).toDouble(),
+                        ay = (ay / 9.80665f).toDouble(),
+                        az = (az / 9.80665f).toDouble(),
+                        lax = (SensorRecordingService.latestLax / 9.80665f).toDouble(),
+                        lay = (SensorRecordingService.latestLay / 9.80665f).toDouble(),
+                        laz = (SensorRecordingService.latestLaz / 9.80665f).toDouble(),
                         gx = SensorRecordingService.latestGx.toDouble(),
                         gy = SensorRecordingService.latestGy.toDouble(),
                         gz = SensorRecordingService.latestGz.toDouble(),
@@ -239,7 +255,8 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                     if (!SensorRecordingService.isPaused && obsCount != lastLiveEvaluatedCount) {
                         lastLiveEvaluatedCount = obsCount
                         liveWindowBuffer.addLast(liveSample)
-                        while (liveWindowBuffer.size > 40) liveWindowBuffer.removeFirst()
+                        val maxBuf = maxOf(80, _uiState.value.windowSizeSamples * 2)
+                        while (liveWindowBuffer.size > maxBuf) liveWindowBuffer.removeFirst()
 
                         val winSize = _uiState.value.windowSizeSamples
                         if (liveWindowBuffer.size >= winSize && obsCount % (winSize / 2).coerceAtLeast(5) == 0) {
@@ -257,13 +274,13 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                             liveObservationCount = obsCount,
                             gpsActive = SensorRecordingService.gpsActive,
                             gpsProviderStatus = SensorRecordingService.gpsProviderStatus,
-                            liveAx = ax / 9.81f,
-                            liveAy = ay / 9.81f,
-                            liveAz = az / 9.81f,
-                            liveLax = SensorRecordingService.latestLax / 9.81f,
-                            liveLay = SensorRecordingService.latestLay / 9.81f,
-                            liveLaz = SensorRecordingService.latestLaz / 9.81f,
-                            liveMagnitude = mag / 9.81f,
+                            liveAx = ax / 9.80665f,
+                            liveAy = ay / 9.80665f,
+                            liveAz = az / 9.80665f,
+                            liveLax = SensorRecordingService.latestLax / 9.80665f,
+                            liveLay = SensorRecordingService.latestLay / 9.80665f,
+                            liveLaz = SensorRecordingService.latestLaz / 9.80665f,
+                            liveMagnitude = mag / 9.80665f,
                             liveGx = SensorRecordingService.latestGx,
                             liveGy = SensorRecordingService.latestGy,
                             liveGz = SensorRecordingService.latestGz,
@@ -292,7 +309,9 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                 val wf = FeatureExtractor.computeWindow(slice.last().sessionId, windowIdx, slice)
                 val forest = activeForest
                 if (forest != null && forest.isTrained) {
-                    val score = forest.score(wf.toFeatureVector())
+                    val schema = FeatureSchema.fromVersion(forest.schemaVersion)
+                    val vec = wf.toFeatureVector(schema)
+                    val score = forest.score(vec)
                     val threshold = _uiState.value.anomalyThreshold
                     val isAnom = score >= threshold
                     val label = if (isAnom) classifyHeuristic(wf) else "Normal Surface"
@@ -307,13 +326,14 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                     }
 
                     if (isAnom) {
-                        val zVec = forest.standardize(wf.toFeatureVector())
+                        val zVec = forest.standardize(vec)
+                        val names = WindowFeatures.featureNamesFor(schema)
                         val contrib = zVec.indices
                             .map { i -> i to zVec[i] }
                             .sortedByDescending { abs(it.second) }
                             .take(3)
                             .joinToString(", ") { (idx, z) ->
-                                "${WindowFeatures.FEATURE_NAMES.getOrElse(idx) { "F$idx" }} (${if (z >= 0) "+" else ""}${"%.1f".format(z)}σ)"
+                                "${names.getOrElse(idx) { "F$idx" }} (${if (z >= 0) "+" else ""}${"%.1f".format(z)}σ)"
                             }
                         val severity = when {
                             score >= maxOf(0.78, threshold + 0.16) -> "CRITICAL"
@@ -329,6 +349,7 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                                 sampleCount = wf.sampleCount,
                                 iforestScore = score,
                                 lofScore = 0.0,
+                                consensusScore = score,
                                 isAnomaly = true,
                                 severity = severity,
                                 heuristicType = label,
@@ -356,11 +377,19 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     val allStreams = repository.getTimeSeriesReadings()
-                    if (allStreams.size >= 24 && activeForest == null) {
-                        val windows = FeatureExtractor.extractWindows(allStreams, minOf(_uiState.value.windowSizeSamples, 12), 6)
+                    val reqWin = _uiState.value.windowSizeSamples
+                    if (allStreams.size >= maxOf(24, reqWin) && activeForest == null) {
+                        val windows = FeatureExtractor.extractWindows(allStreams, reqWin, (reqWin / 2).coerceAtLeast(5))
                         if (windows.size >= 4) {
-                            val newForest = IsolationForest(nTrees = _uiState.value.nTrees, subSampleSize = minOf(256, windows.size))
-                            newForest.fit(windows.map { it.toFeatureVector() })
+                            val schema = _uiState.value.selectedFeatureSchema
+                            val newForest = IsolationForest(
+                                nTrees = _uiState.value.nTrees,
+                                subSampleSize = minOf(256, windows.size),
+                                schemaVersion = schema.versionId,
+                                featureNames = WindowFeatures.featureNamesFor(schema),
+                                datasetVersion = "live_bootstrap"
+                            )
+                            newForest.fit(windows.map { it.toFeatureVector(schema) })
                             activeForest = newForest
                             activeModelId = "auto_live_${System.currentTimeMillis()}"
                         }
@@ -458,6 +487,9 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
     fun setNTrees(trees: Int) { _uiState.update { it.copy(nTrees = trees) } }
     fun setWindowSize(size: Int) { _uiState.update { it.copy(windowSizeSamples = size) } }
     fun setAnomalyThreshold(thresh: Double) { _uiState.update { it.copy(anomalyThreshold = thresh) } }
+    fun setFeatureSchema(schema: FeatureSchema) { _uiState.update { it.copy(selectedFeatureSchema = schema) } }
+    fun setConsensusMode(mode: ConsensusMode) { _uiState.update { it.copy(selectedConsensusMode = mode) } }
+    fun setPrefixSessionAdaptation(enabled: Boolean) { _uiState.update { it.copy(usePrefixSessionAdaptation = enabled) } }
     fun setStreamSpeedMultiplier(mult: Int) { _uiState.update { it.copy(streamSpeedMultiplier = mult) } }
     fun selectSession(sessionId: String?) { _uiState.update { it.copy(selectedSessionId = sessionId) } }
 
@@ -568,21 +600,38 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                     }
 
                     val modelDir = File(context.filesDir, "models")
-                    val runResult = anomalyPipeline.trainAndDetect(
-                        readings = streamOnly,
-                        sessionScope = sessionId ?: "all_streams",
-                        modelDir = modelDir,
-                        nTrees = _uiState.value.nTrees,
-                        windowSize = _uiState.value.windowSizeSamples,
-                        stepSize = (_uiState.value.windowSizeSamples / 2).coerceAtLeast(1),
-                        threshold = _uiState.value.anomalyThreshold,
-                        computeLof = true
-                    )
+                    val schema = _uiState.value.selectedFeatureSchema
+                    val runResult = if (_uiState.value.usePrefixSessionAdaptation) {
+                        anomalyPipeline.trainAdaptivePrefixAndScoreTail(
+                            readings = streamOnly,
+                            sessionScope = sessionId ?: "all_streams",
+                            modelDir = modelDir,
+                            adaptationFraction = 0.25,
+                            nTrees = _uiState.value.nTrees,
+                            windowSize = _uiState.value.windowSizeSamples,
+                            stepSize = (_uiState.value.windowSizeSamples / 2).coerceAtLeast(1),
+                            threshold = _uiState.value.anomalyThreshold,
+                            schema = schema
+                        )
+                    } else {
+                        anomalyPipeline.trainAndDetect(
+                            readings = streamOnly,
+                            sessionScope = sessionId ?: "all_streams",
+                            modelDir = modelDir,
+                            nTrees = _uiState.value.nTrees,
+                            windowSize = _uiState.value.windowSizeSamples,
+                            stepSize = (_uiState.value.windowSizeSamples / 2).coerceAtLeast(1),
+                            threshold = _uiState.value.anomalyThreshold,
+                            computeLof = true,
+                            schema = schema,
+                            consensusMode = _uiState.value.selectedConsensusMode
+                        )
+                    }
 
                     activeForest = runResult.forest
                     activeModelId = runResult.modelMetadata.modelId
 
-                    _uiState.update { it.copy(mlProgress = 0.85f, mlStatus = "Saving Isolation Forest model & anomaly events...") }
+                    _uiState.update { it.copy(mlProgress = 0.85f, mlStatus = "Saving ${schema.versionId} model & calibrated consensus events...") }
 
                     repository.upsertModel(runResult.modelMetadata)
                     repository.replaceAnomaliesForSession(sessionId, runResult.events)
@@ -595,7 +644,8 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             isRunningML = false,
                             mlProgress = 1f,
-                            mlStatus = "Isolation Forest trained on ${m.totalWindowsTrained} windows (${m.totalObservationsUsed} pts). Flagged ${m.anomaliesFlagged} anomalies (mean score: ${"%.3f".format(m.meanScore)}, max: ${"%.3f".format(m.maxScore)})."
+                            lastMlLatencyMs = runResult.processingLatencyMs,
+                            mlStatus = "${m.adaptationMode} (${schema.versionId}) trained on ${m.totalWindowsTrained} windows in ${runResult.processingLatencyMs}ms. Flagged ${m.anomaliesFlagged} anomalies (mean: ${"%.3f".format(m.meanScore)}, max: ${"%.3f".format(m.maxScore)})."
                         )
                     }
                 } catch (e: Exception) {
@@ -642,7 +692,8 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                         modelMetadata = latestMeta,
                         readings = readings,
                         sessionScope = sessionId ?: "all_streams",
-                        threshold = _uiState.value.anomalyThreshold
+                        threshold = _uiState.value.anomalyThreshold,
+                        consensusMode = _uiState.value.selectedConsensusMode
                     )
                     repository.replaceAnomaliesForSession(sessionId, runResult.events)
                     runResult.readingScores.forEach { (rid, score) ->
@@ -653,7 +704,8 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             isRunningML = false,
                             mlProgress = 1f,
-                            mlStatus = "Scored ${runResult.events.size} windows using saved model ${latestMeta.modelId.take(16)}: $flagged anomalies flagged."
+                            lastMlLatencyMs = runResult.processingLatencyMs,
+                            mlStatus = "Scored ${runResult.events.size} windows (${runResult.schemaVersion}) in ${runResult.processingLatencyMs}ms: $flagged anomalies flagged."
                         )
                     }
                 } catch (e: Exception) {
@@ -1179,7 +1231,144 @@ class SensorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun exportExperimentJson() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    val st = _uiState.value
+                    val latestModel = repository.getLatestModel()
+                    val session = st.selectedSessionId?.let { repository.getSessionById(it) } ?: st.sessions.firstOrNull()
+                    val file = exporter.exportExperimentReportJson(session, latestModel, st.anomalyEvents, st.lastMlLatencyMs)
+                    _uiState.update { it.copy(exportMessage = "Exported Experiment JSON: ${file.name}") }
+                    exporter.shareFile(file, "application/json")
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(error = "Experiment export failed: ${e.message}") }
+                }
+            }
+        }
+    }
+
     fun clearError() { _uiState.update { it.copy(error = null) } }
     fun clearImportStatus() { _uiState.update { it.copy(importStatus = ImportStatus.Idle) } }
     fun clearExportMessage() { _uiState.update { it.copy(exportMessage = null) } }
+
+    private fun seedPretrainedMendeleyModel() {
+        val context = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val modelDir = File(context.filesDir, "models").apply { mkdirs() }
+                val targetFile = File(modelDir, "mendeley_clean20hz_v3.json")
+                if (!targetFile.exists()) {
+                    context.assets.open("mendeley_pretrained_iforest.json").use { inp ->
+                        targetFile.outputStream().use { out -> inp.copyTo(out) }
+                    }
+                }
+                val forest = IsolationForest.fromJson(targetFile.readText())
+                activeForest = forest
+                activeModelId = "mendeley_clean20hz_v3"
+                repository.upsertModel(
+                    TrainedModelMetadata(
+                        modelId = "mendeley_clean20hz_v3",
+                        trainingSessionScope = "Mendeley 20Hz Deduplicated (Kolkata/Bhubaneswar)",
+                        schemaVersion = forest.schemaVersion,
+                        datasetVersion = forest.datasetVersion,
+                        adaptationMode = "GLOBAL_PRETRAINED",
+                        nTrees = forest.nTrees,
+                        subSampleSize = forest.trainingSampleSize,
+                        windowSizeSamples = 40,
+                        stepSizeSamples = 20,
+                        totalWindowsTrained = 30085,
+                        totalObservationsUsed = 1834531,
+                        anomalyThreshold = 0.72,
+                        meanScore = 0.45,
+                        maxScore = 0.88,
+                        anomaliesFlagged = 0,
+                        modelFilePath = targetFile.absolutePath,
+                        featureNames = forest.featureNames.joinToString(",")
+                    )
+                )
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun importAndRateMendeleyBenchmark() {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningML = true, mlProgress = 0.15f, mlStatus = "Loading Mendeley Indian Bus tagged benchmark...") }
+            withContext(Dispatchers.IO) {
+                try {
+                    val sessionId = "mendeley_bench_${System.currentTimeMillis()}"
+                    val res = context.assets.open("mendeley_indian_roads_benchmark.csv").use { stream ->
+                        universalImporter.importStreamDirect(stream, "mendeley_indian_roads_benchmark.csv", sessionId)
+                    }
+                    repository.insertReadings(res.readings)
+                    val savedReadings = repository.getReadingsBySession(sessionId)
+
+                    repository.upsertSession(
+                        RecordingSession(
+                            sessionId = sessionId,
+                            startTime = savedReadings.first().timestamp,
+                            endTime = savedReadings.last().timestamp,
+                            deviceModel = "Mendeley Dataset (10.17632/92yrxtv5gn.1)",
+                            androidVersion = "Indian Cities Public Bus",
+                            availableSensors = "Accelerometer (Tagged: Pothole, Bumper, BrokenRoad, Normal)",
+                            requestedRateHz = 20,
+                            achievedRateHz = 20.0,
+                            observationCount = savedReadings.size,
+                            hasGps = false,
+                            vehicleType = "Bus",
+                            status = "BENCHMARK",
+                            source = "import"
+                        )
+                    )
+
+                    _uiState.update { it.copy(mlProgress = 0.55f, mlStatus = "Evaluating pre-trained Mendeley Isolation Forest & computing ratings...") }
+
+                    val forest = activeForest ?: IsolationForest.fromJson(
+                        context.assets.open("mendeley_pretrained_iforest.json").bufferedReader().readText()
+                    ).also {
+                        activeForest = it
+                    }
+
+                    val rating = RoadRatingEngine.benchmarkLabeledDataset(
+                        datasetName = "Mendeley Indian Bus (Durgapur Tagged)",
+                        readings = savedReadings,
+                        forest = forest,
+                        windowSize = 20,
+                        stepSize = 10,
+                        threshold = _uiState.value.anomalyThreshold
+                    )
+
+                    // Also store scored anomaly events so Results tab shows all detected Mendeley anomalies
+                    val latestMeta = repository.getLatestModel() ?: TrainedModelMetadata(
+                        modelId = "mendeley_bus_v1",
+                        modelFilePath = File(context.filesDir, "models/mendeley_bus_v1.json").absolutePath
+                    )
+                    val scored = anomalyPipeline.scoreWithExistingModel(
+                        forest = forest,
+                        modelMetadata = latestMeta,
+                        readings = savedReadings,
+                        sessionScope = sessionId,
+                        threshold = _uiState.value.anomalyThreshold,
+                        computeLof = true
+                    )
+                    repository.replaceAnomaliesForSession(sessionId, scored.events)
+
+                    _uiState.update {
+                        it.copy(
+                            isRunningML = false,
+                            mlProgress = 1f,
+                            benchmarkRating = rating,
+                            selectedMlTab = 1,
+                            mlStatus = "Mendeley Rating: Grade ${rating.modelGrade} (F1=${"%.3f".format(rating.f1Score)}, Recall=${"%.1f".format(rating.recall * 100)}%, Road=${rating.roadQuality.scoreOutOf100}/100)"
+                        )
+                    }
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(isRunningML = false, mlProgress = 0f, error = "Mendeley benchmark failed: ${e.message}")
+                    }
+                }
+            }
+        }
+    }
 }

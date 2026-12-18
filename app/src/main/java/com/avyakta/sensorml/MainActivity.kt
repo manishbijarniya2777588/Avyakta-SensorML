@@ -205,10 +205,15 @@ fun AvyaktaApp() {
                     onSelectMlTab = { tab -> viewModel.selectMlTab(tab) },
                     onTrainAndDetectAnomalies = { sid -> viewModel.trainAndRunAnomalyDetection(sid) },
                     onScoreWithSavedModel = { sid -> viewModel.scoreWithLatestModel(sid) },
+                    onBenchmarkMendeley = { viewModel.importAndRateMendeleyBenchmark() },
                     onSetNTrees = { n -> viewModel.setNTrees(n) },
                     onSetWindowSize = { w -> viewModel.setWindowSize(w) },
                     onSetThreshold = { t -> viewModel.setAnomalyThreshold(t) },
+                    onSetFeatureSchema = { s -> viewModel.setFeatureSchema(s) },
+                    onSetConsensusMode = { m -> viewModel.setConsensusMode(m) },
+                    onSetPrefixAdaptation = { en -> viewModel.setPrefixSessionAdaptation(en) },
                     onExportAnomaliesCsv = { viewModel.exportAnomaliesCsv() },
+                    onExportExperimentJson = { viewModel.exportExperimentJson() },
                     onRunClustering = { sid -> viewModel.runKMeansClustering(sid) },
                     onFindOptimalK = { sid -> viewModel.findOptimalK(sid) },
                     onSetK = { k -> viewModel.setSelectedK(k) }
@@ -225,6 +230,7 @@ fun AvyaktaApp() {
                     onSetStreamSpeed = { mult -> viewModel.setStreamSpeedMultiplier(mult) },
                     onCancelSchema = { viewModel.cancelSchemaPreview() },
                     onLoadSampleDataset = { viewModel.importBundledSampleDataset(autoRunMl = true) },
+                    onBenchmarkMendeley = { viewModel.importAndRateMendeleyBenchmark() },
                     onClearAll = { viewModel.clearAllData() },
                     onClearImportStatus = { viewModel.clearImportStatus() }
                 )

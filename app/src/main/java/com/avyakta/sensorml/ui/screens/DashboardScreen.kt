@@ -187,6 +187,22 @@ fun DashboardScreen(
                         MiniStat("Mean Score", "%.3f".format(latestModel.meanScore), Modifier.weight(1f), ChartGreen)
                         MiniStat("Max Score", "%.3f".format(latestModel.maxScore), Modifier.weight(1f), Error)
                     }
+                    uiState.roadQualityRating?.let { rating ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Road Quality Rating: ${rating.scoreOutOf100}/100 (Grade ${rating.grade} • ${rating.conditionLabel})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (rating.grade in listOf("A", "B")) ChartGreen else Tertiary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    uiState.benchmarkRating?.let { bench ->
+                        Text(
+                            "Mendeley Benchmark: F1 ${"%.3f".format(bench.f1Score)} • Recall ${"%.1f%%".format(bench.recall * 100)} • Grade ${bench.modelGrade}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ChartGreen
+                        )
+                    }
                 }
             }
         }

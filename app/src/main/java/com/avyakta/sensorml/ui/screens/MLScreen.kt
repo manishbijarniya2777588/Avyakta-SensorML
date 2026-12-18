@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.avyakta.sensorml.data.model.AnomalyEvent
 import com.avyakta.sensorml.data.model.ClusterResult
+import com.avyakta.sensorml.ml.ConsensusMode
+import com.avyakta.sensorml.ml.FeatureSchema
 import com.avyakta.sensorml.ui.theme.*
 import com.avyakta.sensorml.ui.viewmodel.SensorUiState
 import org.json.JSONArray
@@ -31,10 +33,15 @@ fun MLScreen(
     onSelectMlTab: (Int) -> Unit,
     onTrainAndDetectAnomalies: (String?) -> Unit,
     onScoreWithSavedModel: (String?) -> Unit,
+    onBenchmarkMendeley: () -> Unit,
     onSetNTrees: (Int) -> Unit,
     onSetWindowSize: (Int) -> Unit,
     onSetThreshold: (Double) -> Unit,
+    onSetFeatureSchema: (FeatureSchema) -> Unit,
+    onSetConsensusMode: (ConsensusMode) -> Unit,
+    onSetPrefixAdaptation: (Boolean) -> Unit,
     onExportAnomaliesCsv: () -> Unit,
+    onExportExperimentJson: () -> Unit,
     onRunClustering: (String?) -> Unit,
     onFindOptimalK: (String?) -> Unit,
     onSetK: (Int) -> Unit
@@ -88,14 +95,19 @@ fun MLScreen(
                 selectedSession = selectedSession,
                 onTrainAndDetect = onTrainAndDetectAnomalies,
                 onScoreExisting = onScoreWithSavedModel,
+                onBenchmarkMendeley = onBenchmarkMendeley,
                 onSetNTrees = onSetNTrees,
                 onSetWindowSize = onSetWindowSize,
                 onSetThreshold = onSetThreshold,
+                onSetFeatureSchema = onSetFeatureSchema,
+                onSetConsensusMode = onSetConsensusMode,
+                onSetPrefixAdaptation = onSetPrefixAdaptation,
                 onViewResults = { onSelectMlTab(1) }
             )
             1 -> AnomalyResultsTab(
                 uiState = uiState,
-                onExportCsv = onExportAnomaliesCsv
+                onExportCsv = onExportAnomaliesCsv,
+                onExportExperimentJson = onExportExperimentJson
             )
             2 -> KMeansClusteringTab(
                 uiState = uiState,
@@ -147,9 +159,13 @@ private fun AnomalyTrainingTab(
     selectedSession: String?,
     onTrainAndDetect: (String?) -> Unit,
     onScoreExisting: (String?) -> Unit,
+    onBenchmarkMendeley: () -> Unit,
     onSetNTrees: (Int) -> Unit,
     onSetWindowSize: (Int) -> Unit,
     onSetThreshold: (Double) -> Unit,
+    onSetFeatureSchema: (FeatureSchema) -> Unit,
+    onSetConsensusMode: (ConsensusMode) -> Unit,
+    onSetPrefixAdaptation: (Boolean) -> Unit,
     onViewResults: () -> Unit
 ) {
     val streamCount = remember(uiState.readings, selectedSession) {
@@ -196,7 +212,7 @@ private fun AnomalyTrainingTab(
                 // Trees
                 Text("Isolation Trees: ${uiState.nTrees}", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(50, 100, 150, 200).forEach { n ->
+                    listOf(100, 200, 300).forEach { n ->
                         FilterChip(
                             selected = uiState.nTrees == n,
                             onClick = { onSetNTrees(n) },
@@ -207,9 +223,9 @@ private fun AnomalyTrainingTab(
                 }
 
                 // Window size
-                Text("Window Size (samples, 50% overlap): ${uiState.windowSizeSamples}", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+                Text("Window Size (samples @ 20 Hz, 50% overlap): ${uiState.windowSizeSamples}", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(10, 20, 30, 50).forEach { w ->
+                    listOf(20, 30, 40, 60).forEach { w ->
                         FilterChip(
                             selected = uiState.windowSizeSamples == w,
                             onClick = { onSetWindowSize(w) },
@@ -219,15 +235,50 @@ private fun AnomalyTrainingTab(
                     }
                 }
 
+                // Versioned Feature Schema
+                Text("Feature Schema", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FeatureSchema.entries.forEach { schema ->
+                        FilterChip(
+                            selected = uiState.selectedFeatureSchema == schema,
+                            onClick = { onSetFeatureSchema(schema) },
+                            label = { Text(schema.versionId, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Consensus & Adaptation Mode
+                Text("Detector Fusion & Session Adaptation", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        ConsensusMode.CALIBRATED_WEIGHTED,
+                        ConsensusMode.IF_ALONE,
+                        ConsensusMode.LOF_ALONE,
+                        ConsensusMode.IF_AND_LOF,
+                        ConsensusMode.IF_OR_LOF
+                    ).forEach { mode ->
+                        FilterChip(
+                            selected = uiState.selectedConsensusMode == mode,
+                            onClick = { onSetConsensusMode(mode) },
+                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Prefix-Frozen Session Adaptation (25% warmup)", style = MaterialTheme.typography.bodySmall, color = OnSurface, modifier = Modifier.weight(1f))
+                    Switch(checked = uiState.usePrefixSessionAdaptation, onCheckedChange = onSetPrefixAdaptation)
+                }
+
                 // Anomaly score threshold
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Anomaly Score Threshold", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+                    Text("Calibrated Consensus Threshold", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
                     Text("%.2f".format(uiState.anomalyThreshold), style = MaterialTheme.typography.labelLarge, color = Tertiary, fontWeight = FontWeight.Bold)
                 }
                 Slider(
                     value = uiState.anomalyThreshold.toFloat(),
                     onValueChange = { onSetThreshold(it.toDouble()) },
-                    valueRange = 0.50f..0.80f
+                    valueRange = 0.50f..0.95f
                 )
             }
         }
@@ -257,6 +308,18 @@ private fun AnomalyTrainingTab(
                 Spacer(Modifier.width(8.dp))
                 Text("Score Using Saved Model", color = Secondary, fontWeight = FontWeight.Bold)
             }
+        }
+
+        OutlinedButton(
+            onClick = onBenchmarkMendeley,
+            modifier = Modifier.fillMaxWidth().height(46.dp),
+            enabled = !uiState.isRunningML,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, ChartGreen)
+        ) {
+            Icon(Icons.Default.Assessment, contentDescription = null, tint = ChartGreen)
+            Spacer(Modifier.width(8.dp))
+            Text("Benchmark & Rate (Mendeley Data)", color = ChartGreen, fontWeight = FontWeight.Bold)
         }
 
         AnimatedVisibility(visible = uiState.isRunningML) {
@@ -299,10 +362,54 @@ private fun AnomalyTrainingTab(
                         MetricChip("Max IF", "%.3f".format(model.maxScore), Modifier.weight(1f), Error)
                     }
                     Text(
-                        "Note: Unsupervised Isolation Forest & LOF report anomaly scores rather than classification accuracy because no verified ground-truth labels exist.",
+                        "Note: Unsupervised Isolation Forest & LOF report anomaly scores on unlabeled sessions; supervised precision/recall/F1 ratings below apply only to ground-truth tagged benchmarks.",
                         style = MaterialTheme.typography.labelSmall,
                         color = OnSurfaceVariant
                     )
+                }
+            }
+        }
+
+        uiState.benchmarkRating?.let { bench ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SurfaceVariant),
+                border = BorderStroke(1.dp, ChartGreen.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Mendeley Model Benchmark Rating", style = MaterialTheme.typography.titleSmall, color = ChartGreen, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Surface(color = ChartGreen.copy(alpha = 0.18f), shape = RoundedCornerShape(8.dp)) {
+                            Text(
+                                "Grade ${bench.modelGrade}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ChartGreen,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Text("${bench.datasetName} • ${bench.totalLabeledWindows} tagged windows", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MetricChip("Precision", "%.1f%%".format(bench.precision * 100), Modifier.weight(1f), ChartBlue)
+                        MetricChip("Recall", "%.1f%%".format(bench.recall * 100), Modifier.weight(1f), Tertiary)
+                        MetricChip("F1 Score", "%.3f".format(bench.f1Score), Modifier.weight(1f), ChartGreen)
+                        MetricChip("Specificity", "%.1f%%".format(bench.specificity * 100), Modifier.weight(1f), Secondary)
+                    }
+                    Text(
+                        "Confusion Matrix: TP=${bench.truePositives}, FP=${bench.falsePositives}, FN=${bench.falseNegatives}, TN=${bench.trueNegatives}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OnSurface
+                    )
+                    if (bench.breakdownByTag.isNotEmpty()) {
+                        Text(
+                            "Tag Breakdown: " + bench.breakdownByTag.entries.joinToString(" • ") { (tag, counts) ->
+                                "$tag: ${counts.first}/${counts.second}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OnSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -314,7 +421,8 @@ private fun AnomalyTrainingTab(
 @Composable
 private fun AnomalyResultsTab(
     uiState: SensorUiState,
-    onExportCsv: () -> Unit
+    onExportCsv: () -> Unit,
+    onExportExperimentJson: () -> Unit
 ) {
     var showAllWindows by remember { mutableStateOf(false) }
     var typeFilter by remember { mutableStateOf("ALL") }
@@ -355,10 +463,14 @@ private fun AnomalyResultsTab(
             )
             Spacer(Modifier.weight(1f))
             if (uiState.anomalyEvents.isNotEmpty()) {
-                OutlinedButton(onClick = onExportCsv) {
+                OutlinedButton(onClick = onExportCsv, contentPadding = PaddingValues(horizontal = 10.dp)) {
                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("CSV", style = MaterialTheme.typography.labelSmall)
+                }
+                Spacer(Modifier.width(6.dp))
+                OutlinedButton(onClick = onExportExperimentJson, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    Text("Exp JSON", style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -406,6 +518,45 @@ private fun AnomalyResultsTab(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                uiState.roadQualityRating?.let { rating ->
+                    val gradeColor = when (rating.grade) {
+                        "A", "B" -> ChartGreen
+                        "C" -> Tertiary
+                        else -> Error
+                    }
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = SurfaceVariant),
+                            border = BorderStroke(1.dp, gradeColor.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Road Surface Quality Rating", style = MaterialTheme.typography.titleSmall, color = OnSurface, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    Surface(color = gradeColor.copy(alpha = 0.2f), shape = RoundedCornerShape(8.dp)) {
+                                        Text(
+                                            "${rating.scoreOutOf100}/100 (Grade ${rating.grade})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = gradeColor,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "${rating.conditionLabel} • Anomaly Rate: ${"%.1f%%".format(rating.anomalyRatePct)} • Mean IF: ${"%.3f".format(rating.meanIForestScore)} • Peak: ${"%.2fg".format(rating.peakAccelG)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = OnSurfaceVariant
+                                )
+                                Text(
+                                    rating.disclaimer,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Tertiary
+                                )
+                            }
+                        }
+                    }
+                }
                 if (flagged.isNotEmpty()) {
                     item {
                         Card(

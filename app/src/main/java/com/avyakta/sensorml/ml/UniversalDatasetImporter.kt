@@ -43,7 +43,7 @@ class UniversalDatasetImporter {
     companion object {
         val STANDARD_FIELDS = listOf(
             "time", "ax", "ay", "az", "gx", "gy", "gz",
-            "mx", "my", "mz", "lat", "lon", "speed", "altitude"
+            "mx", "my", "mz", "lat", "lon", "speed", "altitude", "label"
         )
 
         private val FIELD_ALIASES = mapOf(
@@ -60,7 +60,8 @@ class UniversalDatasetImporter {
             "lat" to setOf("latitude", "lat", "gps_lat", "gps_latitude"),
             "lon" to setOf("longitude", "lon", "lng", "gps_lon", "gps_longitude"),
             "speed" to setOf("speed", "speed (m/s)", "speed(m/s)", "velocity", "vel", "spd"),
-            "altitude" to setOf("altitude", "altitude (m)", "altitude(m)", "alt", "elevation")
+            "altitude" to setOf("altitude", "altitude (m)", "altitude(m)", "alt", "elevation"),
+            "label" to setOf("label", "tag", "road_feature", "anomaly", "class", "category")
         )
     }
 
@@ -305,9 +306,9 @@ class UniversalDatasetImporter {
                     }
                 }
 
-                val ax = getD("ax")
-                val ay = getD("ay")
-                val az = getD("az")
+                var ax = getD("ax")
+                var ay = getD("ay")
+                var az = getD("az")
                 val gx = getD("gx")
                 val gy = getD("gy")
                 val gz = getD("gz")
@@ -320,6 +321,8 @@ class UniversalDatasetImporter {
                 val alt = getD("altitude")
                 val rawTime = getD("time", -1.0)
                 val ts = resolveTimestamp(rawTime, baseTime, i)
+                val lblCol = mapping["label"]
+                val lbl = if (lblCol != null) obj.opt(lblCol)?.toString()?.trim()?.trimEnd('+') ?: "" else ""
 
                 readings.add(
                     SensorReading(
@@ -331,7 +334,8 @@ class UniversalDatasetImporter {
                         latitude = lat, longitude = lon,
                         speed = speed, altitude = alt,
                         accelMagnitude = sqrt(ax * ax + ay * ay + az * az),
-                        source = "import"
+                        source = "import",
+                        label = lbl
                     )
                 )
             }
@@ -375,14 +379,24 @@ class UniversalDatasetImporter {
         }
 
         val delimiter = detectDelimiter(lines[0])
-        val headers = splitLine(lines[0], delimiter)
+        val firstRowCols = splitLine(lines[0], delimiter)
+        val isHeaderlessMendeley = firstRowCols.size >= 3 &&
+            firstRowCols[0].toDoubleOrNull() != null &&
+            firstRowCols[1].toDoubleOrNull() != null
+
+        val headers = if (isHeaderlessMendeley) {
+            listOf("ax", "ay", "az", "time", "label").take(firstRowCols.size)
+        } else {
+            firstRowCols
+        }
         val mapping = columnMapping ?: autoDiscoverMapping(headers)
         val indexMap = mapping.mapValues { (_, colName) ->
             headers.indexOfFirst { it.equals(colName, ignoreCase = true) }
         }.filterValues { it >= 0 }
 
+        val dataLines = if (isHeaderlessMendeley) lines else lines.drop(1)
         val baseTime = System.currentTimeMillis()
-        lines.drop(1).forEachIndexed { idx, line ->
+        dataLines.forEachIndexed { idx, line ->
             try {
                 val cols = splitLine(line, delimiter)
                 if (cols.isEmpty()) return@forEachIndexed
@@ -392,9 +406,15 @@ class UniversalDatasetImporter {
                     return if (colIdx < cols.size) cols[colIdx].toDoubleOrNull() ?: default else default
                 }
 
-                val ax = getD("ax")
-                val ay = getD("ay")
-                val az = getD("az")
+                var ax = getD("ax")
+                var ay = getD("ay")
+                var az = getD("az")
+                // Headerless Mendeley ACC/LACC traces store m/s^2; convert to g
+                if (isHeaderlessMendeley) {
+                    ax /= 9.80665
+                    ay /= 9.80665
+                    az /= 9.80665
+                }
                 val gx = getD("gx")
                 val gy = getD("gy")
                 val gz = getD("gz")
@@ -407,6 +427,8 @@ class UniversalDatasetImporter {
                 val alt = getD("altitude")
                 val rawTime = getD("time", -1.0)
                 val ts = resolveTimestamp(rawTime, baseTime, idx)
+                val lblIdx = indexMap["label"]
+                val lbl = if (lblIdx != null && lblIdx < cols.size) cols[lblIdx].trim().trimEnd('+') else ""
 
                 readings.add(
                     SensorReading(
@@ -418,7 +440,8 @@ class UniversalDatasetImporter {
                         latitude = lat, longitude = lon,
                         speed = speed, altitude = alt,
                         accelMagnitude = sqrt(ax * ax + ay * ay + az * az),
-                        source = "import"
+                        source = "import",
+                        label = lbl
                     )
                 )
             } catch (e: Exception) {
@@ -429,7 +452,7 @@ class UniversalDatasetImporter {
         return UniversalImportResult(
             readings = readings,
             errors = errors,
-            totalRows = lines.size - 1,
+            totalRows = dataLines.size,
             successCount = readings.size,
             sessionId = sessionId,
             preservedFilePath = preservedPath,

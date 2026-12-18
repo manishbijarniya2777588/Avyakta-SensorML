@@ -6,6 +6,7 @@ import androidx.core.content.FileProvider
 import com.avyakta.sensorml.data.model.AnomalyEvent
 import com.avyakta.sensorml.data.model.RecordingSession
 import com.avyakta.sensorml.data.model.SensorReading
+import com.avyakta.sensorml.data.model.TrainedModelMetadata
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
@@ -84,6 +85,39 @@ class SessionExporter(private val context: Context) {
             }
         }
         return zipFile
+    }
+
+    fun exportExperimentReportJson(
+        session: RecordingSession?,
+        model: TrainedModelMetadata?,
+        events: List<AnomalyEvent>,
+        processingLatencyMs: Long
+    ): File {
+        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+        val sid = (session?.sessionId ?: "all_sessions").replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val file = File(dir, "avyakta_experiment_${sid}_${System.currentTimeMillis()}.json")
+        val sb = StringBuilder()
+        sb.append("{\n")
+        sb.append("  \"sessionId\": \"${session?.sessionId ?: "all_sessions"}\",\n")
+        sb.append("  \"modelId\": \"${model?.modelId ?: "none"}\",\n")
+        sb.append("  \"modelVersion\": \"${model?.datasetVersion ?: "unknown"}\",\n")
+        sb.append("  \"featureSchemaVersion\": \"${model?.schemaVersion ?: "v1_10d"}\",\n")
+        sb.append("  \"adaptationMode\": \"${model?.adaptationMode ?: "unknown"}\",\n")
+        sb.append("  \"samplingRateHz\": ${session?.achievedRateHz ?: 20.0},\n")
+        sb.append("  \"windowSize\": ${model?.windowSizeSamples ?: 40},\n")
+        sb.append("  \"stepSize\": ${model?.stepSizeSamples ?: 20},\n")
+        sb.append("  \"detectionThreshold\": ${model?.anomalyThreshold ?: 0.72},\n")
+        sb.append("  \"processingLatencyMs\": $processingLatencyMs,\n")
+        sb.append("  \"modelConfiguration\": {\"nTrees\": ${model?.nTrees ?: 0}, \"subSampleSize\": ${model?.subSampleSize ?: 0}},\n")
+        sb.append("  \"windowResults\": [\n")
+        events.forEachIndexed { idx, e ->
+            sb.append("    {\"timestampMs\": ${e.windowStartMs}, \"iforestScore\": ${e.iforestScore}, \"lofScore\": ${e.lofScore}, \"consensusScore\": ${e.consensusScore}, \"prediction\": ${e.isAnomaly}, \"heuristicType\": \"${e.heuristicType}\"}")
+            if (idx < events.lastIndex) sb.append(",")
+            sb.append("\n")
+        }
+        sb.append("  ]\n}\n")
+        file.writeText(sb.toString())
+        return file
     }
 
     fun shareFile(file: File, mimeType: String) {

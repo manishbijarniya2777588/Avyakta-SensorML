@@ -32,6 +32,7 @@ fun ImportScreen(
     onSetStreamSpeed: (Int) -> Unit,
     onCancelSchema: () -> Unit,
     onLoadSampleDataset: () -> Unit,
+    onBenchmarkMendeley: () -> Unit,
     onClearAll: () -> Unit,
     onClearImportStatus: () -> Unit
 ) {
@@ -161,6 +162,18 @@ fun ImportScreen(
                     ) {
                         Text("Stream Sample Live", color = Primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     }
+                }
+
+                OutlinedButton(
+                    onClick = onBenchmarkMendeley,
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    enabled = !uiState.isStreamingDataset && !uiState.isRunningML,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ChartGreen)
+                ) {
+                    Icon(Icons.Default.Verified, contentDescription = null, tint = ChartGreen, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import & Rate Mendeley Indian Bus Benchmark", color = ChartGreen, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
             }
         }

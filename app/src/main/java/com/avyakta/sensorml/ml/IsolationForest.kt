@@ -12,9 +12,12 @@ import kotlin.random.Random
  * (works identically on Android ART and local JVM unit tests).
  */
 class IsolationForest(
-    val nTrees: Int = 100,
+    val nTrees: Int = 300,
     val subSampleSize: Int = 256,
-    private val randomSeed: Int? = null
+    val randomSeed: Int? = null,
+    val schemaVersion: String = FeatureSchema.V1_10D.versionId,
+    val featureNames: List<String> = WindowFeatures.FEATURE_NAMES,
+    val datasetVersion: String = "custom_stream"
 ) {
     private val trees = mutableListOf<ITreeNode>()
     var maxDepth: Int = 0
@@ -55,9 +58,16 @@ class IsolationForest(
         maxDepth = ceil(ln(trainingSampleSize.toDouble()) / ln(2.0)).toInt().coerceAtLeast(1)
 
         trees.clear()
+        val n = scaledData.size
         repeat(nTrees) {
-            val sample = if (scaledData.size <= trainingSampleSize) {
+            val sample = if (n <= trainingSampleSize) {
                 scaledData
+            } else if (n > trainingSampleSize * 4) {
+                val picked = LinkedHashSet<Int>(trainingSampleSize * 2)
+                while (picked.size < trainingSampleSize) {
+                    picked.add(rng.nextInt(n))
+                }
+                picked.map { scaledData[it] }
             } else {
                 scaledData.shuffled(rng).take(trainingSampleSize)
             }
@@ -130,6 +140,12 @@ class IsolationForest(
         )
     }
 
+    fun isCompatibleWith(dims: Int, expectedSchemaVersion: String? = null): Boolean {
+        if (!isTrained || featureMeans.size != dims) return false
+        if (expectedSchemaVersion != null && schemaVersion != expectedSchemaVersion) return false
+        return true
+    }
+
     /**
      * Anomaly score s(x, psi) = 2^(-E(h(x)) / c(psi))
      * Values closer to 1.0 indicate strong isolation (anomalies).
@@ -137,6 +153,9 @@ class IsolationForest(
      */
     fun score(x: DoubleArray): Double {
         if (trees.isEmpty()) return 0.0
+        require(x.size == featureMeans.size) {
+            "Feature schema mismatch: model '$schemaVersion' expects ${featureMeans.size} dims, received ${x.size}."
+        }
         val scaled = standardize(x)
         val avgPath = trees.sumOf { pathLength(scaled, it, 0) } / trees.size.toDouble()
         val c = cFactor(trainingSampleSize)
@@ -167,6 +186,9 @@ class IsolationForest(
     fun toJson(): String {
         val sb = StringBuilder()
         sb.append("{")
+        sb.append("\"schemaVersion\":\"").append(schemaVersion).append("\",")
+        sb.append("\"datasetVersion\":\"").append(datasetVersion).append("\",")
+        sb.append("\"featureNames\":[").append(featureNames.joinToString(",") { "\"$it\"" }).append("],")
         sb.append("\"nTrees\":").append(nTrees).append(",")
         sb.append("\"subSampleSize\":").append(subSampleSize).append(",")
         sb.append("\"trainingSampleSize\":").append(trainingSampleSize).append(",")
@@ -205,7 +227,17 @@ class IsolationForest(
             val root = parser.parseObject()
             val nTrees = (root["nTrees"] as Number).toInt()
             val subSample = (root["subSampleSize"] as Number).toInt()
-            val forest = IsolationForest(nTrees = nTrees, subSampleSize = subSample)
+            val schemaVer = root["schemaVersion"] as? String ?: FeatureSchema.V1_10D.versionId
+            val dsVer = root["datasetVersion"] as? String ?: "legacy"
+            @Suppress("UNCHECKED_CAST")
+            val fNames = (root["featureNames"] as? List<String>) ?: WindowFeatures.featureNamesFor(FeatureSchema.fromVersion(schemaVer))
+            val forest = IsolationForest(
+                nTrees = nTrees,
+                subSampleSize = subSample,
+                schemaVersion = schemaVer,
+                featureNames = fNames,
+                datasetVersion = dsVer
+            )
             forest.trainingSampleSize = (root["trainingSampleSize"] as Number).toInt()
             forest.maxDepth = (root["maxDepth"] as Number).toInt()
 
