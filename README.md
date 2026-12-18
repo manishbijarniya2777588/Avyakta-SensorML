@@ -1,4 +1,4 @@
-# AVYAKTA (अव्यक्त) — Offline Edge-AI Road Anomaly Detection Platform
+# AVYAKTA  — Offline Edge-AI Road Anomaly Detection Platform
 
 **Avyakta** (`com.avyakta.sensorml`) is a native offline-first Android application and reproducible edge-AI research framework for road-surface anomaly detection using smartphone motion & location sensors.
 
